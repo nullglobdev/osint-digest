@@ -162,3 +162,7 @@ Do not run the desktop collector and a separate server collector against the sam
 Run `python -m unittest -v` for unit tests. After building the image, `python scripts/test_container.py` runs isolated, offline container acceptance checks. It creates and removes only uniquely named test containers/volumes. See [VALIDATION.md](VALIDATION.md) for actual test results and platform limits.
 
 Docker references: [Engine installation](https://docs.docker.com/engine/install/), [Compose service settings](https://docs.docker.com/reference/compose-file/services/), and [persistent volumes](https://docs.docker.com/engine/storage/volumes/).
+
+## Optional local configuration portal
+
+See [Local configuration and service filters](PORTAL.md) for the opt-in loopback portal, SSH access, and organization-specific service keywords. Existing terminal setup and credentials remain supported.

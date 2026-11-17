@@ -267,3 +267,7 @@ Start with the [OSINT Digest wiki](docs/wiki/README.md) for linked guides to the
 Application code lives in `osint_digest/`, defaults in `config/`, tests in `tests/`, and build/management tools in `scripts/` and `packaging/`. The root `bot.py`, `desktop.py`, and `server.py` files are launchers.
 
 Run offline tests with `python -m unittest -v` from the repository root. GUI tests require the desktop dependencies and run on Windows. Build instructions are in the desktop and server guides.
+
+### Local server configuration and service filters
+
+The server also offers an opt-in [local configuration portal](docs/PORTAL.md) for scheduling, source enablement, article scopes, and custom organization services. It binds only to loopback and requires a temporary session token. Service selections narrow reports before AI and delivery; no selections preserves existing coverage.

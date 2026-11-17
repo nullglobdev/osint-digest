@@ -1,0 +1,189 @@
+import json
+from copy import deepcopy
+import http.client
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+
+from osint_digest.core import services
+from osint_digest.server import portal, settings
+from tests import test_scopes as scope_tests
+
+CATALOG = [{'name': 'Acme Cloud', 'keywords': ['Acme Cloud', 'acme.example']},
+           {'name': 'Campus LMS', 'keywords': ['Canvas']}]
+
+
+class ServiceValidationTests(unittest.TestCase):
+    def test_literal_boundaries_unicode_and_or(self):
+        value = services.selection({'services': CATALOG, 'selected_services': ['Acme Cloud', 'Campus LMS']})
+        self.assertTrue(services.matches(services.classify('ACME CLOUD incident', value), value))
+        self.assertTrue(services.matches(services.classify('Canvas incident', value), value))
+        self.assertTrue(services.matches(services.classify('\uff21\uff23\uff2d\uff25 CLOUD incident', value), value))
+        self.assertFalse(services.matches(services.classify('canvaswork acmeXexample', value), value))
+        value['selected_services'] = []
+        self.assertTrue(services.matches({}, value))
+
+    def test_reject_invalid_catalog_and_selections(self):
+        for changes in ({'services': None}, {'services': [{'name': '', 'keywords': ['a']}]},
+                        {'services': CATALOG * 2}, {'services': [{'name': 'A', 'keywords': []}]},
+                        {'selected_services': ['unknown']}, {'selected_services': ['Acme Cloud'] * 2},
+                        {'selected_services': [None]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                services.selection({'services': CATALOG, **changes})
+
+    def test_signatures_follow_selected_keyword_edits(self):
+        value = {'services': deepcopy(CATALOG), 'selected_services': ['Acme Cloud']}
+        before = services.signature(value)
+        value['services'][1]['keywords'] = ['Other']
+        self.assertEqual(before, services.signature(value))
+        value['services'][0]['keywords'] = ['Other']
+        self.assertNotEqual(before, services.signature(value))
+
+
+class ServiceCollectionTests(unittest.TestCase):
+    get = scope_tests.ScopeCollectionTests.get
+    run_check = scope_tests.ScopeCollectionTests.run_check
+    # Reuse the existing fully mocked publisher/AI/delivery fixture.
+    def setUp(self):
+        scope_tests.ScopeCollectionTests.setUp(self)
+        self.args.services = deepcopy(CATALOG)
+        self.args.selected_services = ['Acme Cloud']
+        self.bodies = [('unrelated', 'An APT used phishing at a university.'),
+                       ('match', 'An APT used phishing at a university with Acme Cloud.'),
+                       ('second', 'An APT used phishing at a university with Canvas.')]
+
+    def test_service_filters_before_ai_and_reconsiders_selection_changes(self):
+        self.assertEqual(self.run_check(), 0)
+        self.assertEqual(self.send.call_args.args[0]['title'], 'match')
+        self.ai.assert_called_once()
+        self.args.selected_services = ['Campus LMS']
+        self.assertEqual(self.run_check(), 0)
+        self.assertEqual(self.send.call_args.args[0]['title'], 'second')
+        self.args.selected_services = []
+        self.assertEqual(self.run_check(), 0)
+        self.assertEqual(self.send.call_args.args[0]['title'], 'unrelated')
+        self.assertEqual(self.send.call_count, 3)
+        self.assertEqual(self.run_check(), 0)
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_service_preview_is_scoped_and_does_not_send(self):
+        self.args.dry_run = True
+        self.assertEqual(self.run_check(), 0)
+        reports = list((self.root / 'preview').glob('*.json'))
+        self.assertEqual(len(reports), 1)
+        report = json.loads(reports[0].read_text())
+        self.assertEqual(report['title'], 'match')
+        self.assertEqual(report['selected_services'], ['Acme Cloud'])
+        self.send.assert_not_called()
+        self.assertFalse((self.root / 'state/state.json').exists())
+
+    def test_server_config_scopes_both_destinations(self):
+        from osint_digest.server import app
+        settings.initialize(self.root)
+        config, revision = settings.load_config(self.root)
+        config.update(services=deepcopy(CATALOG), selected_services=['Campus LMS'],
+                      per_source_limit=1, sources=[self.source], webhooks=[
+            {'name': str(i), 'url': f'https://discord.com/api/webhooks/{i}/offline', 'enabled': True}
+            for i in (123, 456)])
+        settings.save_config(self.root, config, revision)
+        self.assertEqual(app.run_action(self.root, 'new'), 0)
+        self.assertEqual([call.args[0]['title'] for call in self.send.call_args_list], ['second', 'second'])
+        self.ai.assert_called_once()
+
+    def test_cached_analysis_cannot_bypass_custom_keyword_changes(self):
+        from osint_digest.core import collector as bot
+        entry = {'title': 'match', 'source': 'Publisher', 'url': 'https://publisher.example/1'}
+        filters = vars(self.args)
+        report = bot.scoped_report(self.source, entry, 'education', filters=filters)
+        self.ai.reset_mock()
+        filters['services'][0]['keywords'] = ['Nonexistent service']
+        self.assertIsNone(bot.scoped_report(self.source, entry, 'education', report, filters))
+        self.ai.assert_not_called()
+
+class PortalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        settings.initialize(self.root)
+        config, revision = settings.load_config(self.root)
+        config['profiles'] = {'openai': {'api_key': 'synthetic-secret', 'model': 'test'}}
+        settings.save_config(self.root, config, revision)
+        self.server, self.token = portal.make_server(self.root, 0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+    def request(self, method='GET', body=None, headers=None, path='/api/settings'):
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
+        actual = {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'}
+        actual.update(headers or {})
+        connection.request(method, path, body=None if body is None else json.dumps(body), headers=actual)
+        response = connection.getresponse()
+        raw = response.read()
+        result = (response.status, raw, dict(response.getheaders()))
+        connection.close()
+        return result
+
+    def snapshot(self):
+        code, raw, _ = self.request()
+        self.assertEqual(code, 200)
+        return json.loads(raw)
+
+    def test_auth_origin_host_and_no_secrets(self):
+        for headers, expected in (({'Authorization': ''}, 401), ({'Origin': 'https://evil.example'}, 403),
+                                  ({'Host': 'evil.example'}, 403)):
+            self.assertEqual(self.request(headers=headers)[0], expected)
+        code, raw, headers = self.request()
+        self.assertNotIn(b'synthetic-secret', raw)
+        self.assertNotIn(b'api_key', raw)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertIn("frame-ancestors 'none'", headers['Content-Security-Policy'])
+        self.assertEqual(self.server.server_address[0], '127.0.0.1')
+        self.assertEqual(self.request(path='/scan')[0], 404)
+
+    def test_save_reload_stale_repeat_and_preserve_credentials(self):
+        data = self.snapshot()
+        body = {k: data[k] for k in ('revision', 'config')}
+        body['config'].update(services=deepcopy(CATALOG), selected_services=['Acme Cloud'], interval_minutes=90)
+        self.assertEqual(self.request('POST', body)[0], 200)
+        self.assertEqual(self.request('POST', body)[0], 409)
+        loaded = self.snapshot()
+        self.assertEqual(loaded['config']['selected_services'], ['Acme Cloud'])
+        self.assertEqual(loaded['config']['interval_minutes'], 90)
+        self.assertEqual(settings.load_config(self.root)[0]['profiles']['openai']['api_key'], 'synthetic-secret')
+        loaded['config']['selected_services'] = []
+        self.assertEqual(self.request('POST', {k: loaded[k] for k in ('revision', 'config')})[0], 200)
+        self.assertEqual(self.snapshot()['config']['selected_services'], [])
+
+    def test_invalid_requests_leave_file_untouched(self):
+        original = (self.root / 'server.json').read_bytes()
+        for changes in ({'interval_minutes': 0}, {'enabled': True}, {'selected_services': ['Missing']},
+                        {'provider': 'openai'}, {'services': [{'name': 'Bad', 'keywords': []}]}, {'sources': []}):
+            data = self.snapshot()
+            data['config'].update(changes)
+            self.assertEqual(self.request('POST', {k: data[k] for k in ('revision', 'config')})[0], 400)
+            self.assertEqual((self.root / 'server.json').read_bytes(), original)
+
+    def test_cancel_is_a_reload_without_writes_and_old_config_loads(self):
+        original = (self.root / 'server.json').read_bytes()
+        data = self.snapshot()
+        data['config']['interval_minutes'] = 180
+        self.assertEqual(self.snapshot()['config']['interval_minutes'], 60)
+        self.assertEqual((self.root / 'server.json').read_bytes(), original)
+        config = json.loads(original)
+        config.pop('services'); config.pop('selected_services')
+        settings.atomic_json(self.root / 'server.json', config)
+        before = (self.root / 'server.json').read_bytes()
+        self.assertEqual(self.snapshot()['config']['selected_services'], [])
+        self.assertEqual((self.root / 'server.json').read_bytes(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

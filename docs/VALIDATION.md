@@ -2,6 +2,24 @@
 
 Earlier validation dates and release-specific results are retained below.
 
+## Local portal and service filters (development branch)
+
+Validated on November 17, 2026:
+
+- Full Windows offline suite: 187 tests, 186 passed and one POSIX-only permissions
+  check skipped. New coverage includes loopback binding, token/Host/Origin checks,
+  secret omission, revision conflicts, rejected saves, old settings compatibility,
+  literal custom keywords, selection changes, preview isolation, cached-analysis
+  revalidation, and two-destination service-scoped delivery.
+- In-app browser checks against a separate synthetic data directory passed: unlock,
+  add/select/save/reload, unselect/save, cancel edited settings, reject empty keywords,
+  repeated save, fresh-page reauthentication with persisted selection, and cancelled
+  removal. No collector ran against live feeds. Screenshot capture timed out.
+- Docker Desktop's Linux daemon was unavailable (missing named pipe), so image and
+  Linux container acceptance checks remain pending. No Docker service was started.
+- Existing environment credentials, deployment authentication, and runtime data were
+  not edited. No external reports, live AI requests, merge, or deployment occurred.
+
 ## Desktop 1.8.1: Dashboard filters
 
 Validated on October 11, 2026:
