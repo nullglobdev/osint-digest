@@ -168,7 +168,7 @@ class PortalTests(unittest.TestCase):
     def test_invalid_requests_leave_file_untouched(self):
         original = (self.root / 'server.json').read_bytes()
         for changes in ({'interval_minutes': 0}, {'enabled': True}, {'selected_services': ['Missing']},
-                        {'provider': 'openai'}, {'services': [{'name': 'Bad', 'keywords': []}]}, {'sources': []}):
+                        {'provider': 'openai'}, {'services': [{'name': 'Bad', 'keywords': []}]}, {'sources': [{'name': 'Bad', 'feed': 'http://invalid.local', 'hosts': []}]}):
             data = self.snapshot()
             data['config'].update(changes)
             self.assertEqual(self.request('POST', {k: data[k] for k in ('revision', 'config')})[0], 400)
@@ -186,6 +186,112 @@ class PortalTests(unittest.TestCase):
         before = (self.root / 'server.json').read_bytes()
         self.assertEqual(self.snapshot()['config']['selected_services'], [])
         self.assertEqual((self.root / 'server.json').read_bytes(), before)
+
+
+class ExpandedPortalTests(PortalTests):
+    def edit(self):
+        view = self.snapshot()
+        connection = view['connection']
+        body = {k: view[k] for k in ('revision', 'config')}
+        body['connection'] = {
+            'provider': connection['provider'], 'ollama_url': connection['ollama_url'],
+            'profiles': {p: {'model': v['model'], 'allow_paid': v['allow_paid'],
+                             'key_action': 'keep', 'key_value': ''} for p, v in connection['profiles'].items()},
+            'webhooks': [{**w, 'url_action': 'keep', 'url_value': ''} for w in connection['webhooks']],
+        }
+        return body
+
+    def test_keep_replace_remove_keys_and_never_return_values(self):
+        body = self.edit()
+        body['config']['interval_minutes'] = 120
+        self.assertEqual(self.request('POST', body)[0], 200)
+        self.assertEqual(settings.load_config(self.root)[0]['profiles']['openai']['api_key'], 'synthetic-secret')
+        body = self.edit()
+        body['connection']['profiles']['openai'].update(key_action='replace', key_value='replacement-secret')
+        code, raw, _ = self.request('POST', body)
+        self.assertEqual(code, 200)
+        self.assertNotIn(b'replacement-secret', raw)
+        self.assertNotIn(b'synthetic-secret', raw)
+        self.assertTrue(json.loads(raw)['connection']['profiles']['openai']['key_saved'])
+        body = self.edit()
+        body['connection']['profiles']['openai'].update(key_action='remove')
+        self.assertEqual(self.request('POST', body)[0], 200)
+        self.assertEqual(settings.load_config(self.root)[0]['profiles']['openai']['api_key'], '')
+
+    def test_webhook_add_keep_replace_and_remove_without_echo(self):
+        body = self.edit()
+        body['connection']['webhooks'] = [{'id': None, 'name': 'Synthetic', 'enabled': True,
+            'url_action': 'replace', 'url_value': 'https://discord.com/api/webhooks/123/private-token'}]
+        code, raw, _ = self.request('POST', body)
+        self.assertEqual(code, 200)
+        self.assertNotIn(b'private-token', raw)
+        body = self.edit()
+        body['connection']['webhooks'][0]['name'] = 'Renamed'
+        self.assertEqual(self.request('POST', body)[0], 200)
+        self.assertEqual(settings.load_config(self.root)[0]['webhooks'][0]['url'], 'https://discord.com/api/webhooks/123/private-token')
+        body = self.edit()
+        body['connection']['webhooks'][0].update(url_action='replace', url_value='https://discord.com/api/webhooks/123/rotated-token')
+        self.assertEqual(self.request('POST', body)[0], 200)
+        body = self.edit()
+        body['connection']['webhooks'] = []
+        self.assertEqual(self.request('POST', body)[0], 200)
+        self.assertEqual(settings.load_config(self.root)[0]['webhooks'], [])
+
+    def test_invalid_secret_changes_and_stale_edits_preserve_file(self):
+        original = (self.root / 'server.json').read_bytes()
+        for action,value in [('replace',''),('keep','uncommitted-secret'),('remove','uncommitted-secret')]:
+            body = self.edit()
+            body['connection']['profiles']['openai'].update(key_action=action,key_value=value)
+            code,raw,_ = self.request('POST', body)
+            self.assertEqual(code,400)
+            self.assertNotIn(b'uncommitted-secret',raw)
+            self.assertEqual((self.root / 'server.json').read_bytes(),original)
+        body = self.edit()
+        body['connection']['profiles']['openai'].update(key_action='replace',key_value='never-written')
+        body['revision']='stale'
+        self.assertEqual(self.request('POST',body)[0],409)
+        self.assertEqual((self.root / 'server.json').read_bytes(),original)
+
+    def test_sources_can_be_added_edited_removed_and_private_hosts_rejected(self):
+        body=self.edit()
+        body['config']['sources']=[{'name':'Example','feed':'https://publisher.example/rss','hosts':[],'enabled':True}]
+        self.assertEqual(self.request('POST',body)[0],200)
+        source=settings.load_config(self.root)[0]['sources'][0]
+        self.assertEqual(source['hosts'],['publisher.example'])
+        body=self.edit();body['config']['sources'][0]['feed']='https://publisher.example/feed'
+        self.assertEqual(self.request('POST',body)[0],200)
+        original=(self.root/'server.json').read_bytes()
+        body=self.edit();body['config']['sources'][0]['feed']='https://127.0.0.1/feed'
+        self.assertEqual(self.request('POST',body)[0],400)
+        self.assertEqual((self.root/'server.json').read_bytes(),original)
+        body=self.edit();body['config']['sources']=[]
+        self.assertEqual(self.request('POST',body)[0],200)
+
+
+class HttpsOriginTests(unittest.TestCase):
+    def test_external_origin_requires_exact_https_origin(self):
+        for origin in ('http://example.test', 'https://example.test/path', 'https://user@example.test',
+                       'https://example.test?x=1', 'https://example.test#x', 'https://example.test:bad'):
+            with self.subTest(origin=origin), self.assertRaises(settings.SettingsError):
+                portal.make_server(Path('.'),0,external_origin=origin)
+
+    def test_proxy_origin_still_uses_loopback_and_requires_session_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);settings.initialize(root)
+            server,token=portal.make_server(root,0,external_origin='https://osint.example.test')
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            try:
+                self.assertEqual(server.server_address[0],'127.0.0.1')
+                for headers,expected in [({'Host':'osint.example.test','Origin':'https://osint.example.test','Authorization':'Bearer '+token},200),
+                                         ({'Host':'osint.example.test','Origin':'http://osint.example.test','Authorization':'Bearer '+token},403),
+                                         ({'Host':'osint.example.test','Origin':'https://osint.example.test'},401),
+                                         ({'Host':'other.example.test','Authorization':'Bearer '+token},403)]:
+                    conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
+                    conn.request('GET','/api/settings',headers=headers)
+                    response=conn.getresponse();response.read();conn.close()
+                    self.assertEqual(response.status,expected)
+            finally:
+                server.shutdown();thread.join();server.server_close()
 
 
 class PortalLifecycleTests(unittest.TestCase):

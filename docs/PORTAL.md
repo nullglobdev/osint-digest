@@ -1,9 +1,10 @@
 # Local configuration portal and organization services
 
 The optional portal manages the server's existing `server.json`: scheduling,
-article limits, source enablement, all seven article scopes, and custom services.
-It does not run collections, send reports, expose saved credentials, or replace
-terminal connection/setup commands. The collector picks up saved settings on its
+article limits, source definitions and enablement, all seven article scopes, and custom services.
+It also edits AI provider/model settings, explicit billing consent, credentials,
+and Discord destinations. It does not run collections, send reports, or expose
+saved credentials. Terminal configuration remains available. The collector picks up saved settings on its
 next cycle. Enabling automatic checks can therefore start collection.
 
 ## Python source
@@ -87,9 +88,12 @@ The desktop and standalone CLI keep their existing behavior.
 
 Saves validate all fields and compare the loaded revision. A stale tab must reload
 before saving, so another operator's settings are not overwritten. Failed saves
-leave the previous settings intact. API keys, Discord URLs, and billing consent
-remain managed by the existing terminal tools; the portal only shows provider name
-and enabled destination count.
+leave the previous settings intact. API keys and Discord URLs are never returned by the settings API. Each credential
+uses an explicit keep, replace, or remove action; an empty replacement is rejected.
+Removing a Discord row removes that destination when saved, without deleting its
+delivery history. Provider models, billing consent and the Ollama endpoint are
+editable. Public HTTPS feed definitions can be added, edited or removed. Existing
+source names remain fixed in the UI to preserve their delivery-history identity.
 
 ## Offline checks
 
@@ -125,3 +129,33 @@ Open `http://127.0.0.1:8765` and enter the token printed by that command. Once t
 portal process exits, the remote command and SSH tunnel exit too. Direct LAN access
 requires the separately reviewed Authentik integration; this command does not
 change host networking policy or expose a listener to other LAN devices.
+
+## HTTPS access from the LAN (integration requirements)
+
+The server-side `--external-origin https://osint.example.test` option accepts only
+one exact HTTPS origin. It changes Host/Origin validation and the displayed URL;
+**it does not enable TLS or expose the backend to the LAN**. The backend remains
+bound to 127.0.0.1. Do not forward its port directly or disable origin/token checks.
+
+A LAN deployment requires a trusted certificate, LAN DNS, and an authenticated
+HTTPS reverse proxy. Use a dedicated Authentik single-application proxy provider
+with an explicit administrator binding; successful SSO alone must not admit all
+users. Preserve the per-session portal token as a second check. Proxy every portal
+route through Authentik authorization, deny requests if Authentik is unavailable,
+and overwrite forwarded Host/protocol headers. Use the exact configured HTTPS
+origin, including a port if nonstandard. Never fall back to unencrypted LAN HTTP.
+
+The one-command launcher must start the temporary HTTPS gateway and portal as one
+session, wait for the portal to finish, and remove the gateway on save, expiry,
+interrupt, or failure. Do not restart the collector. No listener should remain on
+the LAN after the session closes. The DNS entry and Authentik application may remain
+configured between sessions; they are not an always-on launch page.
+
+Before activation, verify a trusted certificate from another LAN device, permitted
+and denied identities, missing/tampered portal tokens, HTTPS Host/Origin rejection,
+Authentik-outage denial, direct-backend isolation, full secret-redaction behavior,
+and closure of the LAN port after save and timeout. Network/certificate/identity
+setup is separate from the Python capability; it has not been deployed by this
+change.
+
+Reference: [Authentik nginx forward-auth integration](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_nginx/).
