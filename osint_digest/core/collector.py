@@ -22,7 +22,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from osint_digest.core.endpoints import ollama_base_url
-from osint_digest.core import sectors, scopes
+from osint_digest.core import sectors, scopes, services
 from osint_digest.paths import PROJECT_ROOT
 
 ROOT = PROJECT_ROOT
@@ -568,18 +568,29 @@ def article_report(source, entry, sector_scope='', cached_report=None, filters=N
     if len(text) < 300:
         raise ValueError('Article text missing or too short')
     selected = scopes.selection({**(filters or {}), 'sector_scope': sector_scope})
+    service_selection = services.selection(filters or {})
+    service_matches = services.classify(entry['title'] + '\n' + text, service_selection)
+    if not services.matches(service_matches, service_selection):
+        return None
     matches = scopes.classify(entry['title'] + '\n' + text)
     if not scopes.matches(matches, selected):
         return None  # No AI call, IOC extraction, or published report for a nonmatch.
     report = cached_report or make_report(entry, text, f'HTML {scope} text; images, PDFs, external IOC files and hidden content not parsed')
     return {**report, 'sector_catalog': sectors.CATALOG_VERSION, 'sector_matches': matches['sector_scope'],
             'sector_scope': sector_scope, 'filter_catalog': scopes.CATALOG_VERSION,
-            'filter_matches': matches, 'filters': selected}
+            'filter_matches': matches, 'filters': selected,
+            'service_matches': service_matches, 'selected_services': service_selection['selected_services'],
+            'service_signature': services.signature(service_selection)}
 
 
 def scoped_report(source, entry, sector_scope, cached_report=None, filters=None):
+    # Revalidate the full body before reusing analysis for a service-scoped retry.
+    if services.selection(filters or {})['selected_services']:
+        return article_report(source, entry, sector_scope, cached_report, filters)
     selected = scopes.selection({**(filters or {}), 'sector_scope': sector_scope})
     if cached_report:
+        if 'selected_services' in cached_report:
+            cached_report = {**cached_report, 'selected_services': [], 'service_signature': ''}
         if not any(selected.values()) and 'filters' not in cached_report and not cached_report.get('sector_scope'):
             return cached_report
         if not any(selected.values()) or scopes.has_full_metadata(cached_report, selected):
@@ -675,6 +686,11 @@ def run(args, sources=None, stop_requested=None, delivery=None):
     selected = scopes.selection(args)
     sector_scope = selected['sector_scope']
     scope_key = scopes.signature(selected)
+    service_selection = services.selection(args)
+    service_key = services.signature(service_selection)
+    if service_key:
+        scope_key += ':services:' + service_key
+    selected.update(service_selection)
     filtering = bool(scope_key)
     if per_source is not None and (type(per_source) is not int or not 1 <= per_source <= 100):
         raise ValueError('Articles per source must be 1-100')
@@ -703,7 +719,8 @@ def run(args, sources=None, stop_requested=None, delivery=None):
     errors = 0
     print('Destination: ' + ('in-app Results' if local else 'Discord'), flush=True)
     test_mode = getattr(args, 'test_mode', False)
-    print('Article filters: ' + scopes.describe(selected), flush=True)
+    print('Article filters: ' + scopes.describe(scopes.selection(selected)), flush=True)
+    print('Services: ' + (', '.join(service_selection['selected_services']) or 'All'), flush=True)
     if max_age is not None:
         print(f'Publication window: last {max_age} hours; missing, invalid, and future dates are skipped.', flush=True)
     if per_source is not None:

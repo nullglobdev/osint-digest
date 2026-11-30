@@ -16,7 +16,7 @@ import urllib.request
 
 from osint_digest.core import collector as bot
 from osint_digest.core.providers import NoRedirect
-from osint_digest.core import scopes
+from osint_digest.core import scopes, services
 from osint_digest.server.delivery import WebhookDelivery
 from osint_digest.server.settings import (BusyError, SettingsError, atomic_json, configured_environment,
                              file_lock, initialize, load_config, require_ready, active_webhooks)
@@ -95,7 +95,7 @@ def run_action(root, action, count=None, source='*', stop=None, *, test_mode=Fal
                     args = argparse.Namespace(check_feeds=action == 'check-feeds',
                         test_ai=source if action == 'test-ai' else None, dry_run=action == 'preview',
                         test_mode=test_mode, max_posts=None, per_source_limit=count, max_age_hours=max_age_hours,
-                        **scopes.selection(config))
+                        **scopes.selection(config), **services.selection(config))
                     code = bot.run(args, sources=config['sources'], stop_requested=stop.is_set,
                                    delivery=WebhookDelivery(config))
                 atomic_json(root / 'last-run.json', {'action': action, 'test_mode': test_mode, 'max_age_hours': max_age_hours, 'finished_at': utc(),
@@ -202,6 +202,7 @@ def show_status(root):
     print(f"Interval: {config['interval_minutes']} minutes | Articles per source: {config['per_source_limit']}")
     print('All enabled sources; newest eligible articles from the last 48 hours. Normal checks skip delivered articles; --test-mode allows manual resends.')
     print('Article filters: ' + scopes.describe(scopes.selection(config)))
+    print('Services: ' + (', '.join(config['selected_services']) or 'All'))
     print(f"Provider: {config['provider']} | Model: {profile.get('model') or '(none)'}")
     print(f"Discord webhooks: {len(active_webhooks(config))} enabled / {len(config['webhooks'])} total | AI key: {'saved' if profile.get('api_key') else 'not configured'}")
     for target in config['webhooks']:
@@ -229,8 +230,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, default=Path(os.getenv('OSINT_DATA_DIR', 'server-data')))
     commands = parser.add_subparsers(dest='command', required=True)
-    for action in ('serve', 'setup', 'settings', 'sources', 'models', 'webhooks', 'scope', 'filters', 'status', 'health', 'backup', *ACTIONS):
+    for action in ('serve', 'portal', 'setup', 'settings', 'sources', 'models', 'webhooks', 'scope', 'filters', 'status', 'health', 'backup', *ACTIONS):
         command = commands.add_parser(action)
+        if action == 'portal':
+            command.add_argument('--port', type=int, default=8765)
         if action in ('batch', 'preview', 'new'):
             command.add_argument('--test-mode', action='store_true', help='Allow repeats in a limited manual test')
             command.add_argument('--count', type=int, help='Articles per source for this test, 1-100; requires --test-mode')
@@ -252,6 +255,9 @@ def main(argv=None):
         signal.signal(getattr(signal, name), lambda *_: stop.set())
     try:
         initialize(root)
+        if args.command == 'portal':
+            from osint_digest.server.portal import serve_portal
+            return serve_portal(root, args.port, stop)
         if args.command == 'serve':
             return serve(root, stop)
         if args.command in ('setup', 'settings', 'sources', 'models', 'webhooks', 'scope', 'filters'):

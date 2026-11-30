@@ -12,11 +12,11 @@ from urllib.parse import urlsplit
 from osint_digest.core.endpoints import ollama_base_url
 from osint_digest.core.providers import PROVIDERS, KEY_ENV
 from osint_digest.core.sources import make_source
-from osint_digest.core import scopes
+from osint_digest.core import scopes, services
 from osint_digest.paths import resource_path
 
 DEFAULTS = {'schema_version': 5, 'provider': 'none', 'profiles': {}, 'webhooks': [],
-            'legacy_webhook_id': '',
+            'legacy_webhook_id': '', 'services': [], 'selected_services': [],
             'per_source_limit': 5, 'interval_minutes': 60, 'enabled': False,
             'ollama_url': 'http://host.docker.internal:11434', 'sources': [], **scopes.DEFAULTS}
 ENV_KEYS = ('DISCORD_WEBHOOK_URL', 'AI_PROVIDER', 'AI_MODEL', 'ALLOW_PAID_AI',
@@ -131,6 +131,7 @@ def validate(config):
         raise SettingsError('Unsupported server configuration version; use a compatible app version.')
     try:
         scopes.selection(config)
+        services.selection(config)
     except ValueError as error:
         raise SettingsError(str(error)) from None
     if config.get('provider') not in PROVIDERS.values():
@@ -202,6 +203,8 @@ def load_config(root):
             config['schema_version'] = 4
         if config.get('schema_version') == 4:
             config['schema_version'] = 5
+        config.setdefault('services', [])
+        config.setdefault('selected_services', [])
         for key in scopes.LABELS:
             config.setdefault(key, '')
         config.setdefault('per_source_limit', config.get('max_posts', 5))

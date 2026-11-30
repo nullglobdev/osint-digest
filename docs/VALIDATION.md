@@ -2,6 +2,40 @@
 
 Earlier validation dates and release-specific results are retained below.
 
+## Local portal follow-up validation
+
+Validated on November 30, 2026:
+
+- Refetched GitHub: main remains `b928dbe1acd5b3f3fe1b12303c5ca6ccfcb113f4`.
+- Full Windows offline suite: 187 tests, 186 passed, one POSIX-only check skipped.
+- Built separate local image `osint-digest-portal-test:20261130`; no production
+  image tag was replaced.
+- All 130 Linux core/server tests passed inside that image with networking disabled,
+  a read-only root filesystem, dropped capabilities, and no-new-privileges.
+- Container acceptance passed: non-root operation, private settings, no bundled
+  credentials or GUI, persistence, locking, recovery, backup, and graceful restart.
+  The runner cleaned up its disposable containers and volumes.
+- No live scans, external reports, deployment, or authentication changes. The
+  November 17 browser checks remain the UI verification record.
+
+## Local portal and service filters (development branch)
+
+Validated on November 17, 2026:
+
+- Full Windows offline suite: 187 tests, 186 passed and one POSIX-only permissions
+  check skipped. New coverage includes loopback binding, token/Host/Origin checks,
+  secret omission, revision conflicts, rejected saves, old settings compatibility,
+  literal custom keywords, selection changes, preview isolation, cached-analysis
+  revalidation, and two-destination service-scoped delivery.
+- In-app browser checks against a separate synthetic data directory passed: unlock,
+  add/select/save/reload, unselect/save, cancel edited settings, reject empty keywords,
+  repeated save, fresh-page reauthentication with persisted selection, and cancelled
+  removal. No collector ran against live feeds. Screenshot capture timed out.
+- Docker Desktop's Linux daemon was unavailable (missing named pipe), so image and
+  Linux container acceptance checks remain pending. No Docker service was started.
+- Existing environment credentials, deployment authentication, and runtime data were
+  not edited. No external reports, live AI requests, merge, or deployment occurred.
+
 ## Desktop 1.8.1: Dashboard filters
 
 Validated on October 11, 2026:
