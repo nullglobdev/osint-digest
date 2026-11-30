@@ -3,6 +3,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import secrets
+import time
 
 from osint_digest.core import scopes
 from osint_digest.server.settings import (BusyError, SettingsError, file_lock,
@@ -67,6 +68,7 @@ function render(data){
  $('sources').replaceChildren();config.sources.forEach(s=>{const label=node('label');const input=node('input');input.type='checkbox';input.checked=s.enabled!==false;input.addEventListener('change',()=>{s.enabled=input.checked;});label.append(input,document.createTextNode(s.name));$('sources').append(label);});
  $('connection').textContent='Provider: '+data.connection.provider+' · Enabled Discord destinations: '+data.connection.webhooks;
  $('service-name').value='';$('service-keywords').value='';$('settings').hidden=false;$('login').hidden=true;
+ $('save').textContent=data.close_after_save?'Save and close portal':'Save settings';
 }
 async function action(work){if(busy)return;busy=true;$('save').disabled=true;$('reload').disabled=true;$('connect').disabled=true;
  try{await work();}catch(error){status(error.message);}finally{busy=false;$('save').disabled=false;$('reload').disabled=false;$('connect').disabled=false;}}
@@ -82,7 +84,9 @@ $('settings').addEventListener('submit',event=>{event.preventDefault();action(as
  const draft=JSON.parse(JSON.stringify(config));draft.enabled=$('enabled').checked;
  for(const key of ['interval_minutes','per_source_limit'])draft[key]=Number($(key).value);
  $('scopes').querySelectorAll('select').forEach(s=>{draft[s.id]=s.value;});
- render(await request('POST',{revision,config:draft}));status('Settings saved. The collector reads them on its next cycle.');
+ const data=await request('POST',{revision,config:draft});
+ if(data.closing){token='';config=null;$('settings').hidden=true;status('Settings saved. The portal has shut down. You can close this tab.');}
+ else{render(data);status('Settings saved. The collector reads them on its next cycle.');}
 });});
 '''
 
@@ -94,7 +98,7 @@ def snapshot(root):
             'scopes': {k: {'label': scopes.LABELS[k], 'choices': v} for k, v in scopes.CHOICES.items()}}
 
 
-def make_server(root, port=8765, token=None):
+def make_server(root, port=8765, token=None, *, close_after_save=False):
     if type(port) is not int or not 0 <= port <= 65535:
         raise SettingsError('Portal port must be between 0 and 65535.')
     token = token or secrets.token_urlsafe(32)
@@ -127,6 +131,8 @@ def make_server(root, port=8765, token=None):
             if api and not hmac.compare_digest(self.headers.get('Authorization', '').encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
                 self.reply(401, {'error': 'Enter the current portal session token.'})
                 return False
+            if api:
+                self.server.last_activity = time.monotonic()
             return True
 
         def do_GET(self):
@@ -140,7 +146,7 @@ def make_server(root, port=8765, token=None):
                 self.reply(200, CSS, 'text/css')
             elif self.path == '/api/settings':
                 try:
-                    self.reply(200, snapshot(root))
+                    self.reply(200, {**snapshot(root), 'close_after_save': close_after_save})
                 except (SettingsError, OSError):
                     self.reply(503, {'error': 'Cannot load settings. Check the server data folder.'})
             else:
@@ -174,7 +180,11 @@ def make_server(root, port=8765, token=None):
                 if config['enabled']:
                     require_ready(config)
                 save_config(root, config, current)
-                self.reply(200, snapshot(root))
+                self.server.saved = close_after_save
+                if close_after_save:
+                    self.reply(200, {'closing': True})
+                else:
+                    self.reply(200, {**snapshot(root), 'closing': False, 'close_after_save': False})
             except BusyError:
                 self.reply(409, {'error': 'Settings are busy. Try again shortly.'})
             except SettingsError as error:
@@ -185,17 +195,28 @@ def make_server(root, port=8765, token=None):
                 self.reply(503, {'error': 'Cannot save settings. Check storage access and reload.'})
 
     server = HTTPServer(('127.0.0.1', port), Handler)
+    server.saved = False
+    server.last_activity = time.monotonic()
     server.timeout = .5
     return server, token
 
 
-def serve_portal(root, port, stop):
+def serve_portal(root, port, stop, *, close_after_save=False, idle_timeout=900):
+    if type(idle_timeout) is not int or not 30 <= idle_timeout <= 3600:
+        raise SettingsError('Portal idle timeout must be 30-3600 seconds.')
     with file_lock(root / '.portal.lock'):
-        server, token = make_server(root, port)
+        server, token = make_server(root, port, close_after_save=close_after_save)
         with server:
             print(f'Local settings: http://127.0.0.1:{server.server_port}', flush=True)
             print('Session access token: ' + token, flush=True)
-            print('Stop with Ctrl+C when finished. Do not publish this port.', flush=True)
-            while not stop.is_set():
+            print(f'Closes after {idle_timeout} seconds without authenticated activity. Do not publish this port.', flush=True)
+            if close_after_save:
+                print('A successful save closes the portal automatically.', flush=True)
+            while not stop.is_set() and not server.saved:
+                if time.monotonic() - server.last_activity >= idle_timeout:
+                    print('Portal closed after inactivity; unsaved changes were discarded.', flush=True)
+                    break
                 server.handle_request()
+            if server.saved:
+                print('Settings saved; portal closed.', flush=True)
     return 0

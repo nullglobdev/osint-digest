@@ -100,3 +100,28 @@ python -m unittest tests.test_bot tests.test_collection_window tests.test_scopes
 
 Tests use synthetic feeds, mocked AI/delivery, temporary data folders, and loopback
 HTTP. They do not fetch third-party feeds or send external reports.
+
+## Temporary session that closes after saving
+
+Add `--close-after-save` to the portal command for a one-save session. The page
+shows **Save and close portal**. A successful save returns confirmation and stops
+the HTTP listener; the browser tab remains open with the confirmation. Validation
+errors and stale-session conflicts leave the portal running so they can be fixed.
+The normal collector continues independently. Cancel/reload still discards drafts
+without saving; Ctrl+C closes the session without applying unfinished edits.
+
+All portal sessions now expire after 15 minutes without an authenticated API
+request. Override with `--idle-timeout SECONDS` (30-3600). Typing alone does not
+refresh the timer; reload saved settings before the deadline if a session is idle.
+This change retains loopback-only access and does not add LAN exposure.
+
+For a tunnel that closes with the portal, run a single command from your laptop:
+
+```powershell
+ssh -t -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 user@your-server "docker run --rm -it --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true --no-healthcheck --mount type=volume,src=osint-digest_digest-data,dst=/data osint-digest-server:local portal --close-after-save"
+```
+
+Open `http://127.0.0.1:8765` and enter the token printed by that command. Once the
+portal process exits, the remote command and SSH tunnel exit too. Direct LAN access
+requires the separately reviewed Authentik integration; this command does not
+change host networking policy or expose a listener to other LAN devices.

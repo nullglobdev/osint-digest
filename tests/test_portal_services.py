@@ -1,6 +1,9 @@
 import json
 from copy import deepcopy
 import http.client
+import io
+from contextlib import redirect_stdout
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import threading
@@ -183,6 +186,70 @@ class PortalTests(unittest.TestCase):
         before = (self.root / 'server.json').read_bytes()
         self.assertEqual(self.snapshot()['config']['selected_services'], [])
         self.assertEqual((self.root / 'server.json').read_bytes(), before)
+
+
+class PortalLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        settings.initialize(self.root)
+
+    def test_success_closes_listener_but_invalid_and_stale_saves_do_not(self):
+        server, token = portal.make_server(self.root, 0, close_after_save=True)
+        stop = threading.Event()
+        with patch.object(portal, 'make_server', return_value=(server, token)), redirect_stdout(io.StringIO()):
+            thread = threading.Thread(target=portal.serve_portal,
+                                      args=(self.root, 0, stop), kwargs={'close_after_save': True})
+            thread.start()
+            def post(data):
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                conn.request('POST', '/api/settings', json.dumps(data),
+                             {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                result = response.status, json.loads(response.read())
+                conn.close()
+                return result
+            try:
+                data = portal.snapshot(self.root)
+                body = {k: data[k] for k in ('revision', 'config')}
+                body['config']['interval_minutes'] = 0
+                self.assertEqual(post(body)[0], 400)
+                self.assertFalse(server.saved)
+                body['config']['interval_minutes'] = 90
+                body['revision'] = 'stale'
+                self.assertEqual(post(body)[0], 409)
+                self.assertFalse(server.saved)
+                body['revision'] = data['revision']
+                code, response = post(body)
+                self.assertEqual(code, 200)
+                self.assertTrue(response['closing'])
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(settings.load_config(self.root)[0]['interval_minutes'], 90)
+                with self.assertRaises(OSError):
+                    post(body)
+            finally:
+                stop.set()
+                thread.join(6)
+                server.server_close()
+
+    def test_idle_timeout_closes_without_writing(self):
+        original = (self.root / 'server.json').read_bytes()
+        server, token = portal.make_server(self.root, 0)
+        server.last_activity = 0
+        with patch.object(portal, 'make_server', return_value=(server, token)), \
+                patch.object(portal.time, 'monotonic', return_value=31), redirect_stdout(io.StringIO()):
+            self.assertEqual(portal.serve_portal(self.root, 0, threading.Event(), idle_timeout=30), 0)
+        self.assertEqual(server.fileno(), -1)
+        self.assertEqual((self.root / 'server.json').read_bytes(), original)
+
+    def test_invalid_timeout_is_rejected_before_listening(self):
+        for value in (0, 29, 3601, True):
+            with self.subTest(value=value), patch.object(portal, 'make_server') as create:
+                with self.assertRaises(settings.SettingsError):
+                    portal.serve_portal(self.root, 0, threading.Event(), idle_timeout=value)
+                create.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -234,6 +234,8 @@ def main(argv=None):
         command = commands.add_parser(action)
         if action == 'portal':
             command.add_argument('--port', type=int, default=8765)
+            command.add_argument('--close-after-save', action='store_true', help='Stop the portal after its first successful save')
+            command.add_argument('--idle-timeout', type=int, default=900, help='Close after 30-3600 idle seconds (default 900)')
         if action in ('batch', 'preview', 'new'):
             command.add_argument('--test-mode', action='store_true', help='Allow repeats in a limited manual test')
             command.add_argument('--count', type=int, help='Articles per source for this test, 1-100; requires --test-mode')
@@ -257,7 +259,7 @@ def main(argv=None):
         initialize(root)
         if args.command == 'portal':
             from osint_digest.server.portal import serve_portal
-            return serve_portal(root, args.port, stop)
+            return serve_portal(root, args.port, stop, close_after_save=args.close_after_save, idle_timeout=args.idle_timeout)
         if args.command == 'serve':
             return serve(root, stop)
         if args.command in ('setup', 'settings', 'sources', 'models', 'webhooks', 'scope', 'filters'):
