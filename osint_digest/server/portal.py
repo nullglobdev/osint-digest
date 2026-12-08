@@ -47,12 +47,25 @@ HTML = '''<!doctype html><html lang="en"><meta charset="utf-8">
 </form><p class="muted">Temporary configuration session. Stop the portal when finished. Do not expose it to the internet.</p></main>
 <script src="/portal.js"></script></html>'''
 
-CSS = '''body{margin:0;background:#f2f5f8;color:#192b3a;font:16px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:32px 20px}h1{font-size:36px;margin:4px 0}h2{font-size:23px;margin-top:0}.eyebrow{font-size:13px;letter-spacing:2px;color:#215c75}section{background:white;border:1px solid #cbd5df;border-radius:12px;padding:24px;margin:20px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}label{display:block;margin:10px 0}input:not([type=checkbox]),textarea,select{display:block;box-sizing:border-box;width:100%;padding:10px;border:1px solid #72869a;border-radius:5px;background:white;color:#192b3a;font:inherit}input[type=checkbox]{width:18px;height:18px;margin-right:8px}button{font:inherit;background:#145c77;color:white;border:0;border-radius:6px;padding:10px 16px;margin:6px 8px 6px 0;cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #b45900;outline-offset:3px}fieldset{border:1px solid #cbd5df;border-radius:8px;margin-top:16px}.service{border-bottom:1px solid #dbe2e9;padding:12px 0}.muted{color:#425b70}#status{padding:12px;background:#e0edf5;border-radius:6px}footer{position:sticky;bottom:0;background:#f2f5f8;padding:12px 0;border-top:1px solid #cbd5df}'''
+CSS = '''.field-error{color:#9b1c1c;font-weight:600;margin:6px 0}[aria-invalid=true]{outline:2px solid #9b1c1c;outline-offset:2px}body{margin:0;background:#f2f5f8;color:#192b3a;font:16px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:32px 20px}h1{font-size:36px;margin:4px 0}h2{font-size:23px;margin-top:0}.eyebrow{font-size:13px;letter-spacing:2px;color:#215c75}section{background:white;border:1px solid #cbd5df;border-radius:12px;padding:24px;margin:20px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}label{display:block;margin:10px 0}input:not([type=checkbox]),textarea,select{display:block;box-sizing:border-box;width:100%;padding:10px;border:1px solid #72869a;border-radius:5px;background:white;color:#192b3a;font:inherit}input[type=checkbox]{width:18px;height:18px;margin-right:8px}button{font:inherit;background:#145c77;color:white;border:0;border-radius:6px;padding:10px 16px;margin:6px 8px 6px 0;cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #b45900;outline-offset:3px}fieldset{border:1px solid #cbd5df;border-radius:8px;margin-top:16px}.service{border-bottom:1px solid #dbe2e9;padding:12px 0}.muted{color:#425b70}#status{padding:12px;background:#e0edf5;border-radius:6px}footer{position:sticky;bottom:0;background:#f2f5f8;padding:12px 0;border-top:1px solid #cbd5df}'''
 
 JS = '''"use strict";
 let token='', revision='', config=null, connection=null, busy=false;
 const $=id=>document.getElementById(id);
 const status=message=>{$('status').textContent=message;};
+let errorSequence=0;
+function clearFieldError(input){
+ const id=input.dataset.errorId;if(id){$(id)?.remove();input.removeAttribute('aria-describedby');delete input.dataset.errorId;}
+ input.removeAttribute('aria-invalid');
+}
+function fieldError(input,message){
+ clearFieldError(input);const error=node('p',message);error.className='field-error';error.id='field-error-'+(++errorSequence);
+ input.dataset.errorId=error.id;input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',error.id);
+ (input.closest('label')||input).insertAdjacentElement('afterend',error);
+}
+function focusError(){const first=document.querySelector('[aria-invalid="true"]');if(first){first.focus();first.scrollIntoView({block:'center'});}return !!first;}
+document.addEventListener('input',event=>clearFieldError(event.target));
+document.addEventListener('change',event=>clearFieldError(event.target));
 function node(tag,text){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;}
 async function request(method,body){
  const response=await fetch('/api/settings',{method,cache:'no-store',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
@@ -90,8 +103,11 @@ $('connect').addEventListener('click',()=>action(async()=>{token=$('token').valu
 $('reload').addEventListener('click',()=>action(async()=>{render(await request('GET'));status('Unsaved changes discarded. Saved settings reloaded.');}));
 $('add-service').addEventListener('click',()=>{
  const name=$('service-name').value.trim(),keywords=$('service-keywords').value.split('\\n').map(s=>s.trim()).filter(Boolean);
- if(!name||!keywords.length){status('Enter a service name and at least one keyword.');return;}
- if(config.services.some(s=>s.name.toLowerCase()===name.toLowerCase())){status('A service with that name already exists.');return;}
+ clearFieldError($('service-name'));clearFieldError($('service-keywords'));
+ if(!name)fieldError($('service-name'),'Enter a service name.');
+ if(!keywords.length)fieldError($('service-keywords'),'Enter at least one keyword, such as Docker.');
+ if(!name||!keywords.length){focusError();return;}
+ if(config.services.some(s=>s.name.toLowerCase()===name.toLowerCase())){fieldError($('service-name'),'A service with that name already exists.');focusError();return;}
  config.services.push({name,keywords});services();$('service-name').value='';$('service-keywords').value='';status('Service added to this draft. Select it and save to apply.');
 });
 
@@ -99,7 +115,7 @@ function inputField(parent,label,value,change,type='text'){
  const wrap=node('label',label),input=node('input');input.type=type;input.value=value;input.autocomplete=type==='password'?'new-password':'off';
  input.addEventListener('input',()=>change(input.value));wrap.append(input);parent.append(wrap);return input;
 }
-function checkbox(parent,label,value,change){const wrap=node('label'),input=node('input');input.type='checkbox';input.checked=value;input.addEventListener('change',()=>change(input.checked));wrap.append(input,document.createTextNode(label));parent.append(wrap);}
+function checkbox(parent,label,value,change){const wrap=node('label'),input=node('input');input.type='checkbox';input.checked=value;input.addEventListener('change',()=>change(input.checked));wrap.append(input,document.createTextNode(label));parent.append(wrap);return input;}
 function choice(parent,label,choices,value,change){const wrap=node('label',label),select=node('select');Object.entries(choices).forEach(([key,text])=>{const option=node('option',text);option.value=key;select.append(option);});select.value=value;select.addEventListener('change',()=>change(select.value));wrap.append(select);parent.append(wrap);return select;}
 function renderSources(){
  $('sources').replaceChildren();config.sources.forEach((source,index)=>{
@@ -114,11 +130,11 @@ function renderConnection(view){
  inputField(box,'Ollama server URL',connection.ollama_url,v=>connection.ollama_url=v,'url');
  Object.entries(connection.profiles).forEach(([name,profile])=>{
   const row=node('fieldset');row.append(node('legend',name));inputField(row,name+' model ID',profile.model,v=>profile.model=v);
-  if(name==='openai'||name==='anthropic')checkbox(row,'Allow usage billing for '+name,profile.allow_paid,v=>profile.allow_paid=v);
+  if(name==='openai'||name==='anthropic')checkbox(row,'Allow usage billing for '+name,profile.allow_paid,v=>profile.allow_paid=v).id=name+'-billing';
   if(name!=='ollama'){
    row.append(node('p',view.profiles[name].key_saved?'An API key is saved.':'No API key is saved.'));
    choice(row,name+' API key action',{keep:'Keep saved key',replace:'Replace key',remove:'Remove saved key'},profile.key_action,v=>profile.key_action=v);
-   inputField(row,name+' replacement API key','',v=>profile.key_value=v,'password');
+   inputField(row,name+' replacement API key','',v=>profile.key_value=v,'password').id=name+'-key';
   }
   box.append(row);
  });
@@ -142,6 +158,16 @@ $('add-source').addEventListener('click',()=>{
 $('add-webhook').addEventListener('click',()=>{connection.webhooks.push({id:null,name:'',enabled:true,url_action:'replace',url_value:''});renderWebhooks();});
 
 $('settings').addEventListener('submit',event=>{event.preventDefault();action(async()=>{
+ document.querySelectorAll('[aria-invalid="true"]').forEach(clearFieldError);
+ const provider=connection.provider;
+ if($('enabled').checked && ['openai','anthropic'].includes(provider) && !connection.profiles[provider].allow_paid)
+  fieldError($(provider+'-billing'),'Enable usage billing to use this provider, or choose another AI provider.');
+ for(const [name,profile] of Object.entries(connection.profiles)){
+  if(name==='ollama')continue;
+  if(profile.key_action==='replace'&&!profile.key_value)fieldError($(name+'-key'),'Enter a replacement API key, or choose Keep saved key.');
+  else if(profile.key_action!=='replace'&&profile.key_value)fieldError($(name+'-key'),'Choose Replace key to save the key you entered.');
+ }
+ if(focusError()){status('Please correct the highlighted fields. Your changes have not been saved.');return;}
  const draft=JSON.parse(JSON.stringify(config));draft.enabled=$('enabled').checked;
  for(const key of ['interval_minutes','per_source_limit'])draft[key]=Number($(key).value);
  $('scopes').querySelectorAll('select').forEach(s=>{draft[s.id]=s.value;});
