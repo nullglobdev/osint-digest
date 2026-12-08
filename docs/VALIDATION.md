@@ -2,6 +2,25 @@
 
 Earlier validation dates and release-specific results are retained below.
 
+## Expanded portal and temporary HTTPS-session preparation
+
+Development validation on November 30, 2026:
+
+- Full Windows suite: 200 tests, 199 passed, one POSIX-only check skipped.
+- All 143 Linux core/server tests passed in the separately tagged test image with
+  networking disabled, read-only root filesystem, dropped capabilities, and
+  no-new-privileges. No production image or container was replaced.
+- Browser JavaScript syntax passed `node --check`. Interactive browser validation
+  of the expanded connection/source controls is still pending.
+- Added tests for real listener closure after save, validation/stale-save survival,
+  inactivity expiry, write-only key and webhook replacement/removal, preservation
+  on failed saves, source edits and private-host rejection, exact HTTPS origins,
+  and session-token enforcement behind a loopback-only backend.
+- HTTPS origin support does not install TLS or create a LAN listener. DNS, trusted
+  certificate issuance, a temporary authenticated reverse proxy, and a dedicated
+  Authentik access binding remain deployment prerequisites. No identity or live
+  network configuration was changed. No credentials or external reports were sent.
+
 ## Local portal follow-up validation
 
 Validated on November 30, 2026:

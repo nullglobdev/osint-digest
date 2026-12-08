@@ -1,9 +1,10 @@
 # Local configuration portal and organization services
 
 The optional portal manages the server's existing `server.json`: scheduling,
-article limits, source enablement, all seven article scopes, and custom services.
-It does not run collections, send reports, expose saved credentials, or replace
-terminal connection/setup commands. The collector picks up saved settings on its
+article limits, source definitions and enablement, all seven article scopes, and custom services.
+It also edits AI provider/model settings, explicit billing consent, credentials,
+and Discord destinations. It does not run collections, send reports, or expose
+saved credentials. Terminal configuration remains available. The collector picks up saved settings on its
 next cycle. Enabling automatic checks can therefore start collection.
 
 ## Python source
@@ -50,10 +51,7 @@ Then open `http://127.0.0.1:8765` locally and enter the terminal token. Use the 
 local port, since the portal enforces its exact Host and Origin. Stop both the
 portal and tunnel when finished. Do not put this endpoint behind a public proxy.
 
-**Authentik integration is a separate decision.** This implementation is a local
-administration tool reached through the machine or authenticated SSH. It does not
-modify or substitute for deployed Authentik protection. A persistent home-server
-web service would require an explicitly designed and reviewed Authentik boundary.
+For temporary direct LAN HTTPS without a login, see the LAN mode below.
 
 ## Services and matching
 
@@ -87,9 +85,12 @@ The desktop and standalone CLI keep their existing behavior.
 
 Saves validate all fields and compare the loaded revision. A stale tab must reload
 before saving, so another operator's settings are not overwritten. Failed saves
-leave the previous settings intact. API keys, Discord URLs, and billing consent
-remain managed by the existing terminal tools; the portal only shows provider name
-and enabled destination count.
+leave the previous settings intact. API keys and Discord URLs are never returned by the settings API. Each credential
+uses an explicit keep, replace, or remove action; an empty replacement is rejected.
+Removing a Discord row removes that destination when saved, without deleting its
+delivery history. Provider models, billing consent and the Ollama endpoint are
+editable. Public HTTPS feed definitions can be added, edited or removed. Existing
+source names remain fixed in the UI to preserve their delivery-history identity.
 
 ## Offline checks
 
@@ -100,3 +101,65 @@ python -m unittest tests.test_bot tests.test_collection_window tests.test_scopes
 
 Tests use synthetic feeds, mocked AI/delivery, temporary data folders, and loopback
 HTTP. They do not fetch third-party feeds or send external reports.
+
+## Temporary session that closes after saving
+
+Add `--close-after-save` to the portal command for a one-save session. The page
+shows **Save and close portal**. A successful save returns confirmation and stops
+the HTTP listener; the browser tab remains open with the confirmation. Validation
+errors and stale-session conflicts leave the portal running so they can be fixed.
+The normal collector continues independently. Cancel/reload still discards drafts
+without saving; Ctrl+C closes the session without applying unfinished edits.
+
+All portal sessions now expire after 15 minutes without an authenticated API
+request. Override with `--idle-timeout SECONDS` (30-3600). Typing alone does not
+refresh the timer; reload saved settings before the deadline if a session is idle.
+This change retains loopback-only access and does not add LAN exposure.
+
+For a tunnel that closes with the portal, run a single command from your laptop:
+
+```powershell
+ssh -t -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 user@your-server "docker run --rm -it --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true --no-healthcheck --mount type=volume,src=osint-digest_digest-data,dst=/data osint-digest-server:local portal --close-after-save"
+```
+
+Open `http://127.0.0.1:8765` and enter the token printed by that command. Once the
+portal process exits, the remote command and SSH tunnel exit too. For direct LAN access, use the explicit HTTPS LAN mode below; this tunnel command does not
+change host networking policy or expose a listener to other LAN devices.
+
+## Temporary HTTPS access from the LAN
+
+On native Linux Docker, after building the reviewed image, run:
+
+```sh
+sh scripts/server.sh portal
+```
+
+The command detects the private IPv4 address, prints its HTTPS URL on port 8443,
+and generates a self-signed certificate automatically in the existing data volume.
+Open the printed URL, accept the browser certificate warning, edit settings, and
+save. No client certificate installation, DNS, Authentik login, or session token is
+required in this explicitly enabled LAN mode. The page displays an authorized-use
+notice. Anyone able to reach this listener can change settings while it is open;
+the notice does not enforce authorization. Do not forward this port to the internet.
+HTTPS encrypts traffic, but accepting an unverified certificate does not establish
+server identity against an active impersonator.
+
+A successful save closes the listener. Invalid or stale saves keep it open for
+correction. Cancel/reload discards draft changes; Ctrl+C closes without saving.
+The default idle timeout is 15 minutes. The collector runs independently.
+Certificates are retained across sessions and replaced when less than a day of
+validity remains. Their private keys remain in the server data directory and must
+be protected with its backups. No CA is installed on the server or clients.
+
+For source installations, install OpenSSL and run:
+
+```sh
+python server.py --data-dir /path/to/server-data portal --lan --port 8443
+```
+
+On hosts with multiple interfaces, `--lan 192.168.1.10` selects a specific private
+IPv4 interface. Only RFC1918 addresses are accepted. The listener binds that
+interface, never all interfaces, and LAN mode always uses HTTPS and closes after
+saving. `--external-origin` cannot be combined with `--lan`.
+The existing loopback mode retains its token requirement. The external-origin
+option is for a separately configured HTTPS proxy; it does not itself enable TLS.
