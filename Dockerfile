@@ -2,6 +2,8 @@
 FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 OSINT_DATA_DIR=/data
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 osint && useradd --uid 10001 --gid osint --no-create-home osint \
     && mkdir -p /data && chown osint:osint /data && chmod 700 /data
 # Explicit allowlist: no desktop runtime, credentials, previews, or delivery state.

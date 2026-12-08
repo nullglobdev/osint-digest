@@ -51,10 +51,7 @@ Then open `http://127.0.0.1:8765` locally and enter the terminal token. Use the 
 local port, since the portal enforces its exact Host and Origin. Stop both the
 portal and tunnel when finished. Do not put this endpoint behind a public proxy.
 
-**Authentik integration is a separate decision.** This implementation is a local
-administration tool reached through the machine or authenticated SSH. It does not
-modify or substitute for deployed Authentik protection. A persistent home-server
-web service would require an explicitly designed and reviewed Authentik boundary.
+For temporary direct LAN HTTPS without a login, see the LAN mode below.
 
 ## Services and matching
 
@@ -126,36 +123,43 @@ ssh -t -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 user@your-server "dock
 ```
 
 Open `http://127.0.0.1:8765` and enter the token printed by that command. Once the
-portal process exits, the remote command and SSH tunnel exit too. Direct LAN access
-requires the separately reviewed Authentik integration; this command does not
+portal process exits, the remote command and SSH tunnel exit too. For direct LAN access, use the explicit HTTPS LAN mode below; this tunnel command does not
 change host networking policy or expose a listener to other LAN devices.
 
-## HTTPS access from the LAN (integration requirements)
+## Temporary HTTPS access from the LAN
 
-The server-side `--external-origin https://osint.example.test` option accepts only
-one exact HTTPS origin. It changes Host/Origin validation and the displayed URL;
-**it does not enable TLS or expose the backend to the LAN**. The backend remains
-bound to 127.0.0.1. Do not forward its port directly or disable origin/token checks.
+On native Linux Docker, after building the reviewed image, run:
 
-A LAN deployment requires a trusted certificate, LAN DNS, and an authenticated
-HTTPS reverse proxy. Use a dedicated Authentik single-application proxy provider
-with an explicit administrator binding; successful SSO alone must not admit all
-users. Preserve the per-session portal token as a second check. Proxy every portal
-route through Authentik authorization, deny requests if Authentik is unavailable,
-and overwrite forwarded Host/protocol headers. Use the exact configured HTTPS
-origin, including a port if nonstandard. Never fall back to unencrypted LAN HTTP.
+```sh
+sh scripts/server.sh portal
+```
 
-The one-command launcher must start the temporary HTTPS gateway and portal as one
-session, wait for the portal to finish, and remove the gateway on save, expiry,
-interrupt, or failure. Do not restart the collector. No listener should remain on
-the LAN after the session closes. The DNS entry and Authentik application may remain
-configured between sessions; they are not an always-on launch page.
+The command detects the private IPv4 address, prints its HTTPS URL on port 8443,
+and generates a self-signed certificate automatically in the existing data volume.
+Open the printed URL, accept the browser certificate warning, edit settings, and
+save. No client certificate installation, DNS, Authentik login, or session token is
+required in this explicitly enabled LAN mode. The page displays an authorized-use
+notice. Anyone able to reach this listener can change settings while it is open;
+the notice does not enforce authorization. Do not forward this port to the internet.
+HTTPS encrypts traffic, but accepting an unverified certificate does not establish
+server identity against an active impersonator.
 
-Before activation, verify a trusted certificate from another LAN device, permitted
-and denied identities, missing/tampered portal tokens, HTTPS Host/Origin rejection,
-Authentik-outage denial, direct-backend isolation, full secret-redaction behavior,
-and closure of the LAN port after save and timeout. Network/certificate/identity
-setup is separate from the Python capability; it has not been deployed by this
-change.
+A successful save closes the listener. Invalid or stale saves keep it open for
+correction. Cancel/reload discards draft changes; Ctrl+C closes without saving.
+The default idle timeout is 15 minutes. The collector runs independently.
+Certificates are retained across sessions and replaced when less than a day of
+validity remains. Their private keys remain in the server data directory and must
+be protected with its backups. No CA is installed on the server or clients.
 
-Reference: [Authentik nginx forward-auth integration](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_nginx/).
+For source installations, install OpenSSL and run:
+
+```sh
+python server.py --data-dir /path/to/server-data portal --lan --port 8443
+```
+
+On hosts with multiple interfaces, `--lan 192.168.1.10` selects a specific private
+IPv4 interface. Only RFC1918 addresses are accepted. The listener binds that
+interface, never all interfaces, and LAN mode always uses HTTPS and closes after
+saving. `--external-origin` cannot be combined with `--lan`.
+The existing loopback mode retains its token requirement. The external-origin
+option is for a separately configured HTTPS proxy; it does not itself enable TLS.

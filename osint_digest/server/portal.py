@@ -1,8 +1,9 @@
-"""Opt-in, loopback-only configuration portal. No collection or credential API."""
+"""Opt-in temporary configuration portal with loopback and explicit LAN TLS modes."""
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import secrets
+import ssl
 import time
 from urllib.parse import urlsplit
 
@@ -18,7 +19,7 @@ FIELDS = ('enabled', 'interval_minutes', 'per_source_limit', 'sources',
 HTML = '''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OSINT Digest · Local settings</title><link rel="stylesheet" href="/portal.css">
-<main><header><p class="eyebrow">OSINT DIGEST / SERVER</p><h1>Local configuration</h1>
+<main><aside aria-label="Authorized use warning"><strong>WARNING — AUTHORIZED USE ONLY</strong><p>This system is restricted to authorized users. Unauthorized access or modification is prohibited. By continuing, you acknowledge that you are authorized to access and configure this system.</p></aside><header><p class="eyebrow">OSINT DIGEST / SERVER</p><h1>Local configuration</h1>
 <p>Manage collection settings and the services your organization uses.</p></header>
 <section id="login"><label for="token">Session access token</label>
 <p>Copy the temporary token from the portal terminal. It expires when the portal stops.</p>
@@ -43,7 +44,7 @@ HTML = '''<!doctype html><html lang="en"><meta charset="utf-8">
 <button type="button" id="add-webhook">Add Discord destination</button>
 <p>Removing a destination takes effect only when you save. Previously recorded delivery history is retained.</p></section>
 <footer><button type="submit" id="save">Save settings</button><button type="button" id="reload">Cancel changes / reload</button></footer>
-</form><p class="muted">Local access only. Stop the portal when finished. Remote exposure requires a separate Authentik integration decision.</p></main>
+</form><p class="muted">Temporary configuration session. Stop the portal when finished. Do not expose it to the internet.</p></main>
 <script src="/portal.js"></script></html>'''
 
 CSS = '''body{margin:0;background:#f2f5f8;color:#192b3a;font:16px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:32px 20px}h1{font-size:36px;margin:4px 0}h2{font-size:23px;margin-top:0}.eyebrow{font-size:13px;letter-spacing:2px;color:#215c75}section{background:white;border:1px solid #cbd5df;border-radius:12px;padding:24px;margin:20px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}label{display:block;margin:10px 0}input:not([type=checkbox]),textarea,select{display:block;box-sizing:border-box;width:100%;padding:10px;border:1px solid #72869a;border-radius:5px;background:white;color:#192b3a;font:inherit}input[type=checkbox]{width:18px;height:18px;margin-right:8px}button{font:inherit;background:#145c77;color:white;border:0;border-radius:6px;padding:10px 16px;margin:6px 8px 6px 0;cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #b45900;outline-offset:3px}fieldset{border:1px solid #cbd5df;border-radius:8px;margin-top:16px}.service{border-bottom:1px solid #dbe2e9;padding:12px 0}.muted{color:#425b70}#status{padding:12px;background:#e0edf5;border-radius:6px}footer{position:sticky;bottom:0;background:#f2f5f8;padding:12px 0;border-top:1px solid #cbd5df}'''
@@ -149,6 +150,9 @@ $('settings').addEventListener('submit',event=>{event.preventDefault();action(as
  if(data.closing){token='';config=null;connection=null;$('settings').hidden=true;status('Settings saved. The portal has shut down. You can close this tab.');}
  else{render(data);status('Settings saved. The collector reads them on its next cycle.');}
 });});
+if(document.documentElement.dataset.lan==='true'){
+ $('login').hidden=true;action(async()=>{render(await request('GET'));status('Settings loaded. Saving closes this portal.');});
+}
 '''
 
 
@@ -159,7 +163,7 @@ def snapshot(root):
             'scopes': {k: {'label': scopes.LABELS[k], 'choices': v} for k, v in scopes.CHOICES.items()}}
 
 
-def make_server(root, port=8765, token=None, *, close_after_save=False, external_origin=None):
+def make_server(root, port=8765, token=None, *, close_after_save=False, external_origin=None, lan_ip=None):
     if type(port) is not int or not 0 <= port <= 65535:
         raise SettingsError('Portal port must be between 0 and 65535.')
     if external_origin is not None:
@@ -171,6 +175,15 @@ def make_server(root, port=8765, token=None, *, close_after_save=False, external
             parsed.port
         except ValueError:
             raise SettingsError('External origin has an invalid port.') from None
+    tls = None
+    bind = '127.0.0.1'
+    if lan_ip is not None:
+        if external_origin is not None:
+            raise SettingsError('LAN HTTPS cannot be combined with an external proxy origin.')
+        from osint_digest.server.portal_tls import prepare_tls
+        bind, tls = prepare_tls(root, lan_ip)
+        external_origin = f'https://{bind}:{port}'
+        close_after_save = True
     token = token or secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -199,7 +212,7 @@ def make_server(root, port=8765, token=None, *, close_after_save=False, external
             if self.headers.get('Host') != host or self.headers.get('Origin', origin) != origin:
                 self.reply(403, {'error': 'Only the configured portal origin is allowed.'})
                 return False
-            if api and not hmac.compare_digest(self.headers.get('Authorization', '').encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
+            if api and lan_ip is None and not hmac.compare_digest(self.headers.get('Authorization', '').encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
                 self.reply(401, {'error': 'Enter the current portal session token.'})
                 return False
             if api:
@@ -210,7 +223,7 @@ def make_server(root, port=8765, token=None, *, close_after_save=False, external
             if not self.allowed(self.path == '/api/settings'):
                 return
             if self.path == '/':
-                self.reply(200, HTML, 'text/html')
+                self.reply(200, HTML.replace('<html lang="en">', '<html lang="en" data-lan="true">') if lan_ip is not None else HTML, 'text/html')
             elif self.path == '/portal.js':
                 self.reply(200, JS, 'text/javascript')
             elif self.path == '/portal.css':
@@ -254,7 +267,7 @@ def make_server(root, port=8765, token=None, *, close_after_save=False, external
                     require_ready(config)
                 save_config(root, config, current)
                 self.server.saved = close_after_save
-                if close_after_save:
+                if close_after_save or lan_ip is not None:
                     self.reply(200, {'closing': True})
                 else:
                     self.reply(200, {**snapshot(root), 'closing': False, 'close_after_save': False})
@@ -267,23 +280,42 @@ def make_server(root, port=8765, token=None, *, close_after_save=False, external
             except OSError:
                 self.reply(503, {'error': 'Cannot save settings. Check storage access and reload.'})
 
-    server = HTTPServer(('127.0.0.1', port), Handler)
+    class PortalServer(HTTPServer):
+        def get_request(self):
+            sock, address = super().get_request()
+            if tls is not None:
+                sock.settimeout(5)
+                try:
+                    sock = tls.wrap_socket(sock, server_side=True)
+                except (OSError, ValueError):
+                    sock.close()
+                    raise
+            return sock, address
+
+    server = PortalServer((bind, port), Handler)
+    if tls is not None:
+        external_origin = f'https://{bind}:{server.server_port}'
+    server.portal_origin = external_origin or f'http://127.0.0.1:{server.server_port}'
     server.saved = False
     server.last_activity = time.monotonic()
     server.timeout = .5
     return server, token
 
 
-def serve_portal(root, port, stop, *, close_after_save=False, idle_timeout=900, external_origin=None):
+def serve_portal(root, port, stop, *, close_after_save=False, idle_timeout=900, external_origin=None, lan_ip=None):
     if type(idle_timeout) is not int or not 30 <= idle_timeout <= 3600:
         raise SettingsError('Portal idle timeout must be 30-3600 seconds.')
     with file_lock(root / '.portal.lock'):
-        server, token = make_server(root, port, close_after_save=close_after_save, external_origin=external_origin)
+        server, token = make_server(root, port, close_after_save=close_after_save, external_origin=external_origin, lan_ip=lan_ip)
         with server:
-            print('Settings URL: ' + (external_origin or f'http://127.0.0.1:{server.server_port}'), flush=True)
-            print('Session access token: ' + token, flush=True)
-            print(f'Closes after {idle_timeout} seconds without authenticated activity. Do not publish this port.', flush=True)
-            if close_after_save:
+            print('Settings URL: ' + server.portal_origin, flush=True)
+            if lan_ip is None:
+                print('Session access token: ' + token, flush=True)
+            else:
+                print('Temporary LAN access: anyone who can reach this address can edit settings while open.', flush=True)
+                print('Self-signed HTTPS: your browser will display a certificate warning.', flush=True)
+            print(f'Closes after {idle_timeout} seconds without settings activity. Do not publish this port.', flush=True)
+            if close_after_save or lan_ip is not None:
                 print('A successful save closes the portal automatically.', flush=True)
             while not stop.is_set() and not server.saved:
                 if time.monotonic() - server.last_activity >= idle_timeout:

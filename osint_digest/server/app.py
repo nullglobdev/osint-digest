@@ -234,6 +234,7 @@ def main(argv=None):
         command = commands.add_parser(action)
         if action == 'portal':
             command.add_argument('--port', type=int, default=8765)
+            command.add_argument('--lan', nargs='?', const='auto', metavar='PRIVATE_IP', help='Temporary self-signed HTTPS on a private LAN IPv4 address (default: detect); always closes after saving')
             command.add_argument('--external-origin', help='Exact HTTPS origin of the authenticated reverse proxy; backend remains loopback-only')
             command.add_argument('--close-after-save', action='store_true', help='Stop the portal after its first successful save')
             command.add_argument('--idle-timeout', type=int, default=900, help='Close after 30-3600 idle seconds (default 900)')
@@ -260,7 +261,7 @@ def main(argv=None):
         initialize(root)
         if args.command == 'portal':
             from osint_digest.server.portal import serve_portal
-            return serve_portal(root, args.port, stop, close_after_save=args.close_after_save, idle_timeout=args.idle_timeout, external_origin=args.external_origin)
+            return serve_portal(root, args.port, stop, close_after_save=args.close_after_save, idle_timeout=args.idle_timeout, external_origin=args.external_origin, lan_ip=args.lan)
         if args.command == 'serve':
             return serve(root, stop)
         if args.command in ('setup', 'settings', 'sources', 'models', 'webhooks', 'scope', 'filters'):

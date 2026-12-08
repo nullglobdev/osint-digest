@@ -7,6 +7,12 @@ if ! docker compose version >/dev/null 2>&1; then
     exit 1
 fi
 case "${1:-help}" in
+    portal)
+        docker run --rm -it --network host --read-only --cap-drop ALL \
+          --security-opt no-new-privileges:true --no-healthcheck \
+          --mount type=volume,src=osint-digest_digest-data,dst=/data \
+          osint-digest-server:local portal --lan --port 8443
+        ;;
     setup)
         docker compose build --pull digest
         docker compose run --rm digest setup
